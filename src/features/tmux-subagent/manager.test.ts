@@ -63,9 +63,12 @@ mock.module('../../shared/tmux', () => ({
 
 const trackedSessions = new Set<string>()
 
+const mockSessionAbort = mock(async () => ({}))
+
 function createMockContext(overrides?: {
   sessionStatusResult?: { data?: Record<string, { type: string }> }
 }) {
+  mockSessionAbort.mockClear()
   return {
     serverUrl: new URL('http://localhost:4096'),
     client: {
@@ -80,6 +83,7 @@ function createMockContext(overrides?: {
           }
           return { data }
         }),
+        abort: mockSessionAbort,
       },
     },
   } as any
@@ -537,6 +541,47 @@ describe('TmuxSessionManager', () => {
 
       //#then
       expect(mockExecuteAction).toHaveBeenCalledTimes(2)
+    })
+
+    test('aborts all sessions before closing panes', async () => {
+      //#given
+      mockIsInsideTmux.mockReturnValue(true)
+
+      let callCount = 0
+      mockExecuteActions.mockImplementation(async () => {
+        callCount++
+        return {
+          success: true,
+          spawnedPaneId: `%${callCount}`,
+          results: [],
+        }
+      })
+
+      const { TmuxSessionManager } = await import('./manager')
+      const ctx = createMockContext()
+      const config: TmuxConfig = {
+        enabled: true,
+        layout: 'main-vertical',
+        main_pane_size: 60,
+        main_pane_min_width: 80,
+        agent_pane_min_width: 40,
+      }
+      const manager = new TmuxSessionManager(ctx, config)
+
+      await manager.onSessionCreated(
+        createSessionCreatedEvent('ses_1', 'ses_parent', 'Task 1')
+      )
+      await manager.onSessionCreated(
+        createSessionCreatedEvent('ses_2', 'ses_parent', 'Task 2')
+      )
+
+      //#when
+      await manager.cleanup()
+
+      //#then
+      expect(mockSessionAbort).toHaveBeenCalledTimes(2)
+      expect(mockSessionAbort).toHaveBeenCalledWith({ path: { id: 'ses_1' } })
+      expect(mockSessionAbort).toHaveBeenCalledWith({ path: { id: 'ses_2' } })
     })
   })
 })

@@ -346,6 +346,13 @@ export class TmuxSessionManager {
       paneId: tracked.paneId,
     })
 
+    try {
+      await this.client.session.abort({ path: { id: sessionId } })
+      log("[tmux-session-manager] session aborted (process killed, history preserved)", { sessionId })
+    } catch (err) {
+      log("[tmux-session-manager] session abort failed", { sessionId, error: String(err) })
+    }
+
     const state = this.sourcePaneId ? await queryWindowState(this.sourcePaneId) : null
     if (state) {
       await executeAction(
@@ -372,8 +379,15 @@ export class TmuxSessionManager {
 
     if (this.sessions.size > 0) {
       log("[tmux-session-manager] closing all panes", { count: this.sessions.size })
-      const state = this.sourcePaneId ? await queryWindowState(this.sourcePaneId) : null
       
+      const abortPromises = Array.from(this.sessions.values()).map((s) =>
+        this.client.session.abort({ path: { id: s.sessionId } }).catch((err) =>
+          log("[tmux-session-manager] cleanup abort failed", { sessionId: s.sessionId, error: String(err) })
+        )
+      )
+      await Promise.all(abortPromises)
+
+      const state = this.sourcePaneId ? await queryWindowState(this.sourcePaneId) : null
       if (state) {
         const closePromises = Array.from(this.sessions.values()).map((s) =>
           executeAction(
