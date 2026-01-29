@@ -170,6 +170,7 @@ function createBackgroundManager(): BackgroundManager {
   const client = {
     session: {
       prompt: async () => ({}),
+      abort: async () => ({}),
     },
   }
   return new BackgroundManager({ client, directory: tmpdir() } as unknown as PluginInput)
@@ -1053,6 +1054,7 @@ describe("BackgroundManager.resume model persistence", () => {
           promptCalls.push(args)
           return {}
         },
+        abort: async () => ({}),
       },
     }
     manager = new BackgroundManager({ client, directory: tmpdir() } as unknown as PluginInput)
@@ -1148,6 +1150,50 @@ describe("BackgroundManager process cleanup", () => {
       expect(afterFirstShutdown[signal]).toBe(baseline[signal] + 1)
       expect(afterSecondShutdown[signal]).toBe(baseline[signal])
     }
+  })
+
+  test("should abort running sessions on shutdown", async () => {
+    // #given
+    const abortCalls: string[] = []
+    const client = {
+      session: {
+        prompt: async () => ({}),
+        create: async () => ({ data: { id: "ses_test123" } }),
+        get: async () => ({ data: { directory: "/test" } }),
+        messages: async () => ({ data: [] }),
+        todo: async () => ({ data: [] }),
+        status: async () => ({ data: {} }),
+        abort: async ({ path }: { path: { id: string } }) => {
+          abortCalls.push(path.id)
+          return {}
+        },
+      },
+    }
+    const manager = new BackgroundManager({ client, directory: tmpdir() } as unknown as PluginInput)
+    const taskMap = getTaskMap(manager)
+    
+    const runningTask = createMockTask({
+      id: "bg_running",
+      sessionID: "ses_running123",
+      parentSessionID: "parent-session",
+      status: "running",
+    })
+    const completedTask = createMockTask({
+      id: "bg_completed",
+      sessionID: "ses_completed456",
+      parentSessionID: "parent-session",
+      status: "completed",
+    })
+    taskMap.set(runningTask.id, runningTask)
+    taskMap.set(completedTask.id, completedTask)
+
+    // #when
+    manager.shutdown()
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    // #then
+    expect(abortCalls).toContain("ses_running123")
+    expect(abortCalls).not.toContain("ses_completed456")
   })
 })
 

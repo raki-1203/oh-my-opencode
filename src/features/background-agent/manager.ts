@@ -692,6 +692,40 @@ export class BackgroundManager {
       if (!info || typeof info.id !== "string") return
       const sessionID = info.id
 
+      // Abort all descendant tasks spawned by this session
+      const descendantTaskIds = this.pendingByParent.get(sessionID)
+      if (descendantTaskIds && descendantTaskIds.size > 0) {
+        log("[background-agent] session.deleted: aborting descendant tasks", {
+          parentSessionID: sessionID,
+          descendantCount: descendantTaskIds.size,
+        })
+        
+        for (const taskId of descendantTaskIds) {
+          const descendant = this.tasks.get(taskId)
+          if (descendant && descendant.status === "running" && descendant.sessionID) {
+            this.client.session.abort({
+              path: { id: descendant.sessionID },
+            }).catch((err) => {
+              log("[background-agent] Error aborting descendant session:", { 
+                sessionID: descendant.sessionID, 
+                error: String(err) 
+              })
+            })
+            descendant.status = "cancelled"
+            descendant.completedAt = new Date()
+            descendant.error = "Parent session deleted"
+            
+            if (descendant.concurrencyKey) {
+              this.concurrencyManager.release(descendant.concurrencyKey)
+              descendant.concurrencyKey = undefined
+            }
+            
+            subagentSessions.delete(descendant.sessionID)
+          }
+        }
+        this.pendingByParent.delete(sessionID)
+      }
+
       const task = this.findBySession(sessionID)
       if (!task) return
 
@@ -705,7 +739,6 @@ export class BackgroundManager {
          this.concurrencyManager.release(task.concurrencyKey)
          task.concurrencyKey = undefined
        }
-      // Clean up pendingByParent to prevent stale entries
       this.cleanupPendingByParent(task)
       this.tasks.delete(task.id)
       this.clearNotificationsForTask(task.id)
@@ -1346,7 +1379,21 @@ Use \`background_output(task_id="${task.id}")\` to retrieve this result when rea
     log("[background-agent] Shutting down BackgroundManager")
     this.stopPolling()
 
-    // Release concurrency for all running tasks first
+    // Abort all running sessions to prevent zombie processes
+    const runningTasks = Array.from(this.tasks.values()).filter(t => t.status === "running" && t.sessionID)
+    log("[background-agent] Aborting running sessions:", { count: runningTasks.length })
+    
+    for (const task of runningTasks) {
+      if (task.sessionID) {
+        this.client.session.abort({
+          path: { id: task.sessionID },
+        }).catch((err) => {
+          log("[background-agent] Error aborting session during shutdown:", { sessionID: task.sessionID, error: String(err) })
+        })
+      }
+    }
+
+    // Release concurrency for all running tasks
     for (const task of this.tasks.values()) {
       if (task.concurrencyKey) {
         this.concurrencyManager.release(task.concurrencyKey)

@@ -6,6 +6,49 @@ import {
 } from "./storage";
 import { OMO_SESSION_PREFIX, buildSessionReminderMessage } from "./constants";
 import type { InteractiveBashSessionState } from "./types";
+import { log } from "../../shared";
+
+export async function cleanupOrphanTmuxSessions(): Promise<number> {
+  try {
+    const listProc = Bun.spawn(["tmux", "list-sessions", "-F", "#{session_name}"], {
+      stdout: "pipe",
+      stderr: "ignore",
+    });
+    const output = await new Response(listProc.stdout).text();
+    await listProc.exited;
+
+    const sessions = output.trim().split("\n").filter(Boolean);
+    const orphanSessions = sessions.filter(name => name.startsWith(OMO_SESSION_PREFIX));
+
+    if (orphanSessions.length === 0) {
+      return 0;
+    }
+
+    log("[interactive-bash-session] cleanupOrphanTmuxSessions: found orphan sessions", {
+      count: orphanSessions.length,
+      sessions: orphanSessions,
+    });
+
+    let killedCount = 0;
+    for (const sessionName of orphanSessions) {
+      try {
+        const killProc = Bun.spawn(["tmux", "kill-session", "-t", sessionName], {
+          stdout: "ignore",
+          stderr: "ignore",
+        });
+        await killProc.exited;
+        killedCount++;
+      } catch {
+        log("[interactive-bash-session] cleanupOrphanTmuxSessions: failed to kill session", sessionName);
+      }
+    }
+
+    log("[interactive-bash-session] cleanupOrphanTmuxSessions: killed sessions", { killedCount });
+    return killedCount;
+  } catch {
+    return 0;
+  }
+}
 
 interface ToolExecuteInput {
   tool: string;

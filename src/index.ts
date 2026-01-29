@@ -21,6 +21,7 @@ import {
   createAgentUsageReminderHook,
   createNonInteractiveEnvHook,
   createInteractiveBashSessionHook,
+  cleanupOrphanTmuxSessions,
 
   createThinkingBlockValidatorHook,
   createCategorySkillReminderHook,
@@ -87,6 +88,8 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
   log("[OhMyOpenCodePlugin] ENTRY - plugin loading", { directory: ctx.directory })
   // Start background tmux check immediately
   startTmuxCheck();
+  
+  cleanupOrphanTmuxSessions().catch(() => {});
 
   const pluginConfig = loadPluginConfig(ctx.directory, ctx);
   const disabledHooks = new Set(pluginConfig.disabled_hooks ?? []);
@@ -243,6 +246,15 @@ const OhMyOpenCodePlugin: Plugin = async (ctx) => {
   const taskResumeInfo = createTaskResumeInfoHook();
 
   const tmuxSessionManager = new TmuxSessionManager(ctx, tmuxConfig);
+
+  const cleanupTmuxOnShutdown = () => {
+    tmuxSessionManager.cleanup().catch((err) => {
+      log("[index] Error cleaning up tmux sessions on shutdown:", String(err));
+    });
+  };
+  process.on("SIGINT", cleanupTmuxOnShutdown);
+  process.on("SIGTERM", cleanupTmuxOnShutdown);
+  process.on("beforeExit", cleanupTmuxOnShutdown);
 
   const backgroundManager = new BackgroundManager(ctx, pluginConfig.background_task, {
     tmuxConfig,
